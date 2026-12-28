@@ -268,31 +268,31 @@ portalRouter.get('/', optionalAuthenticate, async (req: Request, res: Response, 
 
     const currentCandidate = currentUserProfile
       ? {
-          id: currentUserProfile.id,
-          reference: currentUserProfile.reference,
-          firstName: currentUserProfile.firstName,
-          lastName: currentUserProfile.lastName,
-          email: currentUser?.email || '',
-          dateOfBirth: currentUserProfile.dateOfBirth.toISOString().split('T')[0],
-          nationality: currentUserProfile.nationality,
-          residence: currentUserProfile.residenceCountry,
-          phone: currentUserProfile.phone || '',
-          passportNumber: passportNum,
-          passportSuffix: passportNum ? passportNum.slice(-4).toUpperCase() : ''
-        }
+        id: currentUserProfile.id,
+        reference: currentUserProfile.reference,
+        firstName: currentUserProfile.firstName,
+        lastName: currentUserProfile.lastName,
+        email: currentUser?.email || '',
+        dateOfBirth: currentUserProfile.dateOfBirth.toISOString().split('T')[0],
+        nationality: currentUserProfile.nationality,
+        residence: currentUserProfile.residenceCountry,
+        phone: currentUserProfile.phone || '',
+        passportNumber: passportNum,
+        passportSuffix: passportNum ? passportNum.slice(-4).toUpperCase() : ''
+      }
       : {
-          id: '',
-          reference: '',
-          firstName: '',
-          lastName: '',
-          email: currentUser?.email || '',
-          dateOfBirth: '',
-          nationality: 'CM',
-          residence: 'CM',
-          phone: '',
-          passportNumber: '',
-          passportSuffix: ''
-        };
+        id: '',
+        reference: '',
+        firstName: '',
+        lastName: '',
+        email: currentUser?.email || '',
+        dateOfBirth: '',
+        nationality: 'CM',
+        residence: 'CM',
+        phone: '',
+        passportNumber: '',
+        passportSuffix: ''
+      };
 
     const currentDocs = (currentUserProfile?.documents || []).map((d: any) => ({
       id: d.id,
@@ -311,27 +311,39 @@ portalRouter.get('/', optionalAuthenticate, async (req: Request, res: Response, 
 
     const mandate = latestDbApp
       ? {
-          signed: latestDbApp.mandateSigned,
-          signedAt: latestDbApp.mandateSignedAt ? latestDbApp.mandateSignedAt.toISOString() : undefined,
-          hash: latestDbApp.mandateHash || undefined,
-          signature: latestDbApp.mandateSignature || undefined
-        }
+        signed: latestDbApp.mandateSigned,
+        signedAt: latestDbApp.mandateSignedAt ? latestDbApp.mandateSignedAt.toISOString() : undefined,
+        hash: latestDbApp.mandateHash || undefined,
+        signature: latestDbApp.mandateSignature || undefined
+      }
       : { signed: false };
+
+    const paymentMeta =
+      latestDbApp?.paymentMetadata &&
+        typeof latestDbApp.paymentMetadata === 'object' &&
+        !Array.isArray(latestDbApp.paymentMetadata)
+        ? (latestDbApp.paymentMetadata as Record<string, any>)
+        : {};
 
     const payment = latestDbApp
       ? {
-          amount: latestDbApp.paymentAmount ? Number(latestDbApp.paymentAmount) : 350,
-          currency: latestDbApp.paymentCurrency || 'CAD',
-          status: latestDbApp.paymentStatus === 'PAID' ? 'SUCCESS' : 'IDLE',
-          method: latestDbApp.paymentMethod || undefined,
-          receipt: latestDbApp.paymentReceipt || undefined,
-          paidAt: latestDbApp.paymentPaidAt ? latestDbApp.paymentPaidAt.toISOString() : undefined
-        }
+        amount: latestDbApp.paymentAmount ? Number(latestDbApp.paymentAmount) : config.stripe.candidateFeeCad,
+        currency: latestDbApp.paymentCurrency || 'CAD',
+        status: latestDbApp.paymentStatus === 'PAID' ? 'SUCCESS' : 'IDLE',
+        method: latestDbApp.paymentMethod || undefined,
+        receipt: latestDbApp.paymentReceipt || undefined,
+        paidAt: latestDbApp.paymentPaidAt ? latestDbApp.paymentPaidAt.toISOString() : undefined,
+        stripeReceiptUrl: paymentMeta.stripeReceiptUrl || undefined,
+        cardBrand: paymentMeta.cardBrand || undefined,
+        cardLast4: paymentMeta.cardLast4 || undefined,
+        stripeSessionId: paymentMeta.stripeSessionId || undefined,
+        stripeMode: paymentMeta.stripeMode || undefined
+      }
       : {
-          amount: 350,
-          currency: 'CAD',
-          status: 'IDLE'
-        };
+        amount: config.stripe.candidateFeeCad,
+        currency: 'CAD',
+        status: 'IDLE'
+      };
 
     sendSuccess(res, {
       candidate: currentCandidate,
@@ -854,7 +866,7 @@ documentRouter.delete('/:id', authenticate, async (req: Request, res: Response, 
     const uploadRoot = path.resolve(config.uploadDir);
     const fullDiskPath = path.resolve(uploadRoot, doc.storageKey);
     if (fullDiskPath.startsWith(uploadRoot + path.sep) && fs.existsSync(fullDiskPath)) {
-      await fs.promises.unlink(fullDiskPath).catch(() => {});
+      await fs.promises.unlink(fullDiskPath).catch(() => { });
     }
 
     await prisma.candidateDocument.delete({ where: { id: doc.id } });

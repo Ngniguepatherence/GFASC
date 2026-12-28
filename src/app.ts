@@ -172,6 +172,9 @@ export function createApp(): Express {
   app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
   app.use((req: Request, _res: Response, next: NextFunction) => {
+    if (req.originalUrl && req.originalUrl.includes('/payments/stripe/webhook')) {
+      return next();
+    }
     if (req.body && typeof req.body === 'object') {
       req.body = sanitizePayload(req.body);
     }

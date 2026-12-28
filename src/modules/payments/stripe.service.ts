@@ -17,36 +17,43 @@ export interface StripeCheckoutSessionResult {
   client_reference_id: string | null;
   metadata?: Record<string, string>;
   payment_intent?:
+  | string
+  | {
+    id: string;
+    status?: string;
+    latest_charge?:
     | string
     | {
-        id: string;
-        status?: string;
-        latest_charge?:
-          | string
-          | {
-              id: string;
-              receipt_url?: string | null;
-              payment_method_details?: {
-                card?: {
-                  brand?: string;
-                  last4?: string;
-                };
-              };
-            };
-      }
-    | null;
+      id: string;
+      receipt_url?: string | null;
+      payment_method_details?: {
+        card?: {
+          brand?: string;
+          last4?: string;
+        };
+      };
+    };
+  }
+  | null;
+}
+
+function isPlaceholderValue(val: string): boolean {
+  return !val || /replace|votre|example|placeholder|changeme/i.test(val);
 }
 
 export function getStripeSecretKey(): string {
-  return (process.env.STRIPE_SECRET_KEY || config.stripe.secretKey || '').trim();
+  const raw = (process.env.STRIPE_SECRET_KEY || config.stripe.secretKey || '').trim();
+  return isPlaceholderValue(raw) ? '' : raw;
 }
 
 export function getStripeWebhookSecret(): string {
-  return (process.env.STRIPE_WEBHOOK_SECRET || config.stripe.webhookSecret || '').trim();
+  const raw = (process.env.STRIPE_WEBHOOK_SECRET || config.stripe.webhookSecret || '').trim();
+  return isPlaceholderValue(raw) ? '' : raw;
 }
 
 export function getStripePublishableKey(): string {
-  return (process.env.STRIPE_PUBLISHABLE_KEY || config.stripe.publishableKey || '').trim();
+  const raw = (process.env.STRIPE_PUBLISHABLE_KEY || config.stripe.publishableKey || '').trim();
+  return isPlaceholderValue(raw) ? '' : raw;
 }
 
 export function getStripeMode(secretKey = getStripeSecretKey()): StripeMode {
@@ -108,49 +115,65 @@ export async function createCandidateCheckoutSession(params: {
   const unitAmountCents = Math.round(amountCad * 100);
   const baseFrontend = (params.frontendBaseUrl || config.frontendUrl || 'http://localhost:5173').replace(/\/$/, '');
 
-  const form = new URLSearchParams();
-  form.set('mode', 'payment');
-  form.set('payment_method_types[0]', 'card');
-  form.set('customer_email', params.candidateEmail);
-  form.set('client_reference_id', params.applicationId);
-  form.set(
-    'success_url',
-    `${baseFrontend}/candidate/verification/payment?stripe_status=success&session_id={CHECKOUT_SESSION_ID}`
-  );
-  form.set(
-    'cancel_url',
-    `${baseFrontend}/candidate/verification/payment?stripe_status=cancelled`
-  );
-  form.set('line_items[0][quantity]', '1');
-  form.set('line_items[0][price_data][currency]', 'cad');
-  form.set('line_items[0][price_data][unit_amount]', String(unitAmountCents));
-  form.set(
-    'line_items[0][price_data][product_data][name]',
-    `Vérification Financière CanVerify™ — Dossier ${params.applicationReference}`
-  );
-  form.set(
-    'line_items[0][price_data][product_data][description]',
-    `Frais officiels d’authentification bancaire GFASC Canada (${params.bankName}) pour ${params.candidateName}`
-  );
-  form.set('metadata[applicationId]', params.applicationId);
-  form.set('metadata[applicationReference]', params.applicationReference);
-  form.set('metadata[candidateId]', params.candidateId);
-  form.set('metadata[userId]', params.userId);
-  form.set('payment_intent_data[description]', `GFASC CanVerify ${params.applicationReference} - ${params.candidateName}`);
-  form.set('payment_intent_data[metadata][applicationId]', params.applicationId);
-  form.set('payment_intent_data[metadata][applicationReference]', params.applicationReference);
-  form.set('locale', 'fr-CA');
+  const buildCheckoutForm = (paramName: 'allowed_payment_method_types[0]' | 'payment_method_types[0]') => {
+    const form = new URLSearchParams();
+    form.set('mode', 'payment');
+    form.set(paramName, 'card');
+    form.set('customer_email', params.candidateEmail);
+    form.set('client_reference_id', params.applicationId);
+    form.set(
+      'success_url',
+      `${baseFrontend}/candidate/verification/payment?stripe_status=success&session_id={CHECKOUT_SESSION_ID}`
+    );
+    form.set(
+      'cancel_url',
+      `${baseFrontend}/candidate/verification/payment?stripe_status=cancelled`
+    );
+    form.set('line_items[0][quantity]', '1');
+    form.set('line_items[0][price_data][currency]', 'cad');
+    form.set('line_items[0][price_data][unit_amount]', String(unitAmountCents));
+    form.set(
+      'line_items[0][price_data][product_data][name]',
+      `Vérification Financière CanVerify™ — Dossier ${params.applicationReference}`
+    );
+    form.set(
+      'line_items[0][price_data][product_data][description]',
+      `Frais officiels d’authentification bancaire GFASC Canada (${params.bankName}) pour ${params.candidateName}`
+    );
+    form.set('metadata[applicationId]', params.applicationId);
+    form.set('metadata[applicationReference]', params.applicationReference);
+    form.set('metadata[candidateId]', params.candidateId);
+    form.set('metadata[userId]', params.userId);
+    form.set('payment_intent_data[description]', `GFASC CanVerify ${params.applicationReference} - ${params.candidateName}`);
+    form.set('payment_intent_data[metadata][applicationId]', params.applicationId);
+    form.set('payment_intent_data[metadata][applicationReference]', params.applicationReference);
+    form.set('locale', 'fr-CA');
+    return form;
+  };
 
-  const response = await fetch(`${STRIPE_API_BASE}/checkout/sessions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${secretKey}`,
-      'Content-Type': 'application/x-www-form-urlencoded'
-    },
-    body: form.toString()
-  });
+  const postCheckout = async (paramName: 'allowed_payment_method_types[0]' | 'payment_method_types[0]') => {
+    const response = await fetch(`${STRIPE_API_BASE}/checkout/sessions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: buildCheckoutForm(paramName).toString()
+    });
+    const payload: any = await response.json().catch(() => ({}));
+    return { response, payload };
+  };
 
-  const payload: any = await response.json().catch(() => ({}));
+  // Stripe API >= 2026-09-30 (endive) utilise `allowed_payment_method_types` ;
+  // repli automatique vers `payment_method_types` si un compte utilise une version API antérieure.
+  let { response, payload } = await postCheckout('allowed_payment_method_types[0]');
+  if (
+    !response.ok &&
+    String(payload?.error?.message || '').includes('allowed_payment_method_types')
+  ) {
+    ({ response, payload } = await postCheckout('payment_method_types[0]'));
+  }
+
   if (!response.ok || !payload?.id || !payload?.url) {
     const stripeErrMsg = payload?.error?.message || `Erreur API Stripe (HTTP ${response.status})`;
     logger.error('STRIPE', `Échec création Checkout Session: ${stripeErrMsg}`, {
