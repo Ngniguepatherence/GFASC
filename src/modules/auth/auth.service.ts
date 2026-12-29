@@ -1188,19 +1188,15 @@ export class AuthService {
       }
     }
 
-    // Contrôle obligatoire de l'agrément KYB pour les banques partenaires
+    // Contrôle obligatoire de l'agrément KYB pour les institutions financières partenaires
+    // Note : les institutions en statut PENDING sont autorisées en mode "Accès Préparatoire"
+    // (suivi KYB, consultation/téléchargement de la convention, mise à jour du profil et préparation d'équipe),
+    // tandis que tous les dossiers candidats, pièces, BCL et recouvrement restent strictement verrouillés côté API.
     if (user.role === UserRole.BANK_AGENT) {
       if (!user.bank) {
         throw new ForbiddenError(
-          'Aucune organisation bancaire n’est rattachée à ce compte.',
+          'Aucune institution financière n’est rattachée à ce compte.',
           'BANK_NOT_LINKED'
-        );
-      }
-      if (user.bank.status === BankStatus.PENDING) {
-        throw new ForbiddenError(
-          `Votre établissement (${user.bank.name}, réf. ${user.bank.kybReference || user.bank.code}) est actuellement en cours d’examen KYB par l’Administration GFASC Inc. Vous recevrez un courriel dès l’activation de votre accès.`,
-          'BANK_PENDING_APPROVAL',
-          { bankName: user.bank.name, kybReference: user.bank.kybReference, status: user.bank.status }
         );
       }
       if (user.bank.status === BankStatus.REJECTED) {
@@ -1562,9 +1558,12 @@ export class AuthService {
       };
     }
 
-    // 3. Banque Partenaire ou Candidat
-    if (user.role === UserRole.BANK_AGENT && (!user.bank || user.bank.status !== BankStatus.ACTIVE)) {
-      throw new ForbiddenError('Le compte organisation bancaire n’est pas actif.');
+    // 3. Institution Financière Partenaire (ACTIVE ou PENDING en mode préparatoire) ou Candidat
+    if (
+      user.role === UserRole.BANK_AGENT &&
+      (!user.bank || (user.bank.status !== BankStatus.ACTIVE && user.bank.status !== BankStatus.PENDING))
+    ) {
+      throw new ForbiddenError('Le compte de votre institution financière n’est pas autorisé à se connecter.');
     }
 
     const candidateProfile = user.candidateProfile;

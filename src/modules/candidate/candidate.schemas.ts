@@ -22,13 +22,21 @@ export const submitApplicationSchema = z.object({
     errorMap: () => ({ message: 'Le titulaire des fonds doit être SELF ou SPONSOR' })
   }),
   applicationType: z.string().min(1, 'La nature de la demande est obligatoire'),
-  school: z.string().min(1, 'L\'établissement d\'enseignement est obligatoire'),
+  school: z.string().optional().default(''),
   applicant: applicantIdentitySchema,
   sponsor: sponsorIdentitySchema.optional(),
   bankId: z.string().optional(),
   bankName: z.string().min(1, 'Le nom de la banque est obligatoire'),
   accountNumber: z.string().min(5, 'Le numéro de compte doit comporter au moins 5 caractères'),
   fundSource: z.string().min(1, 'L\'origine des fonds est obligatoire')
+}).refine(data => {
+  if (/entr[eé]e\s*express|express\s*entry/i.test(data.applicationType || '')) {
+    return true;
+  }
+  return typeof data.school === 'string' && data.school.trim().length > 0;
+}, {
+  message: 'L\'établissement d\'enseignement est obligatoire',
+  path: ['school']
 }).refine(data => {
   if (data.holder === 'SPONSOR') {
     return !!data.sponsor && !!data.sponsor.lastName && !!data.sponsor.email;

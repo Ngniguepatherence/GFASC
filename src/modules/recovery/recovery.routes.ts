@@ -1,10 +1,11 @@
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import { recoveryController } from './recovery.controller.js';
 import { authenticate, requireAdminVault, requireRole } from '../../common/middlewares/auth.middleware.js';
 import { validateBody } from '../../common/middlewares/validate.middleware.js';
-import { ValidationError } from '../../common/errors/app-error.js';
-import { UserRole } from '@prisma/client';
+import { ForbiddenError, ValidationError } from '../../common/errors/app-error.js';
+import { BankStatus, UserRole } from '@prisma/client';
+import { prisma } from '../../lib/prisma.js';
 import {
   transmitCaseSchema,
   payInvestigationFeeSchema,
@@ -25,11 +26,36 @@ const recoveryAttachmentUpload = multer({
   }
 });
 
+// Bloque l'accès au module Recouvrement pour les institutions financières encore en attente d'approbation KYB
+async function requireActiveBankIfBankAgent(req: Request, _res: Response, next: NextFunction) {
+  try {
+    if (req.user?.role !== UserRole.BANK_AGENT) return next();
+    if (!req.user.bankId) {
+      return next(new ForbiddenError('Aucune institution financière active rattachée.', 'BANK_NOT_LINKED'));
+    }
+    const bank = await prisma.bankInstitution.findUnique({
+      where: { id: req.user.bankId },
+      select: { status: true }
+    });
+    if (!bank || bank.status !== BankStatus.ACTIVE) {
+      return next(
+        new ForbiddenError(
+          'Le module Recouvrement & Dépistage sera débloqué automatiquement dès l’approbation KYB de votre institution par GFASC Inc.',
+          'BANK_PENDING_APPROVAL'
+        )
+      );
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
 // 1. Routes dédiées Portail Banque (/api/v1/bank/recovery)
 export const bankRecoveryRouter = Router();
 
 bankRecoveryRouter.get('/mandate-template', recoveryController.getMandateTemplate);
-bankRecoveryRouter.use(authenticate);
+bankRecoveryRouter.use(authenticate, requireActiveBankIfBankAgent);
 bankRecoveryRouter.post(
   '/attachments/upload',
   requireRole(UserRole.BANK_AGENT, UserRole.GFASC_ADMIN, UserRole.GFASC_OFFICER),
@@ -100,7 +126,7 @@ gfascInvestigationRouter.post(
 export const unifiedRecoveryRouter = Router();
 
 unifiedRecoveryRouter.get('/mandate-template', recoveryController.getMandateTemplate);
-unifiedRecoveryRouter.use(authenticate);
+unifiedRecoveryRouter.use(authenticate, requireActiveBankIfBankAgent);
 unifiedRecoveryRouter.get('/cases', recoveryController.listCases);
 unifiedRecoveryRouter.get('/cases/:id', recoveryController.getCaseById);
 unifiedRecoveryRouter.post('/cases', validateBody(transmitCaseSchema), recoveryController.transmitCase);

@@ -39,42 +39,168 @@ const bclUpload = multer({
   }
 });
 
+export type BankStaffProfileType = 'MANAGER' | 'PROFESSIONAL' | 'ASSISTANT';
+
+export interface BankStaffPermissions {
+  canManageTeam: boolean;
+  canEditOrganization: boolean;
+  canSignConvention: boolean;
+  canIssueBcl: boolean;
+  canAuthenticateDocuments: boolean;
+  canRequestClarification: boolean;
+  canManageRecovery: boolean;
+}
+
+export interface BankStaffMeta {
+  profileType: BankStaffProfileType;
+  profileLabel: string;
+  jobTitle: string | null;
+  permissions: BankStaffPermissions;
+}
+
+function normalizeBankProfileType(raw?: string | null): 'PROFESSIONAL' | 'ASSISTANT' {
+  const upper = String(raw || '').trim().toUpperCase();
+  if (upper === 'ASSISTANT' || upper === 'BANK_PROFILE:ASSISTANT') {
+    return 'ASSISTANT';
+  }
+  return 'PROFESSIONAL';
+}
+
+function extractBankStaffMeta(
+  user: { email: string; authorityName?: string | null; authorityBadge?: string | null },
+  bank?: { representativeEmail?: string | null } | null
+): BankStaffMeta {
+  const tag = String(user.authorityName || '').trim().toUpperCase();
+  const isPrimaryRep =
+    Boolean(bank?.representativeEmail) &&
+    user.email.toLowerCase() === String(bank?.representativeEmail).toLowerCase();
+
+  let profileType: BankStaffProfileType = 'PROFESSIONAL';
+  if (tag === 'BANK_PROFILE:ASSISTANT') {
+    profileType = 'ASSISTANT';
+  } else if (tag === 'BANK_PROFILE:MANAGER' || (isPrimaryRep && tag !== 'BANK_PROFILE:PROFESSIONAL')) {
+    profileType = 'MANAGER';
+  } else {
+    profileType = 'PROFESSIONAL';
+  }
+
+  const profileLabel =
+    profileType === 'MANAGER'
+      ? 'Responsable Principal'
+      : profileType === 'ASSISTANT'
+        ? 'Assistant(e)'
+        : 'Professionnel';
+
+  const isPrivileged = profileType === 'MANAGER' || profileType === 'PROFESSIONAL';
+  return {
+    profileType,
+    profileLabel,
+    jobTitle: user.authorityBadge?.trim() || null,
+    permissions: {
+      canManageTeam: isPrivileged,
+      canEditOrganization: isPrivileged,
+      canSignConvention: isPrivileged,
+      canIssueBcl: isPrivileged,
+      canAuthenticateDocuments: true,
+      canRequestClarification: true,
+      canManageRecovery: true
+    }
+  };
+}
+
+function serializeBankAgent(
+  user: {
+    id: string;
+    email: string;
+    fullName: string;
+    role: UserRole;
+    authorityName?: string | null;
+    authorityBadge?: string | null;
+    createdAt: Date;
+  },
+  bank?: { representativeEmail?: string | null } | null
+) {
+  const meta = extractBankStaffMeta(user, bank);
+  return {
+    id: user.id,
+    email: user.email,
+    fullName: user.fullName,
+    role: user.role,
+    createdAt: user.createdAt,
+    profileType: meta.profileType,
+    profileLabel: meta.profileLabel,
+    jobTitle: meta.jobTitle,
+    permissions: meta.permissions
+  };
+}
+
 /**
- * Vérifie que l'utilisateur connecté est un BANK_AGENT rattaché à une banque ACTIVE (validée par GFASC Admin)
+ * Vérifie que l'utilisateur connecté est un BANK_AGENT rattaché à une institution financière ACTIVE ou PENDING (mode préparatoire).
+ * Les comptes REJECTED ou SUSPENDED sont strictement bloqués.
  */
-async function requireActiveBank(req: Request, _res: Response, next: NextFunction) {
+async function requireBankAccount(req: Request, _res: Response, next: NextFunction) {
   try {
     const actor = req.user;
     if (!actor || actor.role !== UserRole.BANK_AGENT) {
-      return next(new ForbiddenError('Accès réservé aux officiers de conformité des banques partenaires.'));
+      return next(new ForbiddenError('Accès réservé aux membres des institutions financières partenaires.'));
     }
     if (!actor.bankId) {
-      return next(new ForbiddenError('Aucune banque partenaire n’est rattachée à ce compte.', 'BANK_NOT_LINKED'));
+      return next(new ForbiddenError('Aucune institution financière partenaire n’est rattachée à ce compte.', 'BANK_NOT_LINKED'));
     }
 
-    const bank = await prisma.bankInstitution.findUnique({ where: { id: actor.bankId } });
+    const [bank, dbUser] = await Promise.all([
+      prisma.bankInstitution.findUnique({ where: { id: actor.bankId } }),
+      prisma.user.findUnique({
+        where: { id: actor.userId },
+        select: { id: true, email: true, fullName: true, role: true, authorityName: true, authorityBadge: true, createdAt: true }
+      })
+    ]);
     if (!bank) {
-      return next(new NotFoundError('Institution bancaire introuvable en base de données.'));
+      return next(new NotFoundError('Institution financière introuvable en base de données.'));
     }
 
-    if (bank.status !== BankStatus.ACTIVE) {
+    if (bank.status !== BankStatus.ACTIVE && bank.status !== BankStatus.PENDING) {
       return next(
         new ForbiddenError(
-          `Votre organisation bancaire (${bank.name}) n'est pas encore activée (statut : ${bank.status}).`,
-          bank.status === BankStatus.PENDING
-            ? 'BANK_PENDING_APPROVAL'
-            : bank.status === BankStatus.REJECTED
-              ? 'BANK_REJECTED'
-              : 'BANK_SUSPENDED'
+          `L’accès de votre institution financière (${bank.name}) n’est pas autorisé (statut : ${bank.status}).`,
+          bank.status === BankStatus.REJECTED ? 'BANK_REJECTED' : 'BANK_SUSPENDED'
         )
       );
     }
 
     (req as any).bank = bank;
+    (req as any).isPendingBank = bank.status === BankStatus.PENDING;
+    (req as any).bankStaff = dbUser
+      ? serializeBankAgent(dbUser, bank)
+      : {
+          id: actor.userId,
+          email: actor.email,
+          fullName: actor.email,
+          role: actor.role,
+          createdAt: new Date(),
+          ...extractBankStaffMeta({ email: actor.email }, bank)
+        };
     next();
   } catch (err) {
     next(err);
   }
+}
+
+/**
+ * Verrouille strictement les routes opérationnelles (dossiers candidats, pièces, BCL, analyses)
+ * tant que l'institution n'a pas été approuvée (ACTIVE) par l'Administration GFASC.
+ */
+function requireActiveBank(req: Request, _res: Response, next: NextFunction) {
+  const bank = (req as any).bank;
+  if (!bank || bank.status !== BankStatus.ACTIVE) {
+    return next(
+      new ForbiddenError(
+        'Votre institution financière est en cours d’examen KYB par GFASC Inc. Les dossiers candidats, l’authentification documentaire et l’émission des lettres BCL seront débloqués automatiquement dès validation.',
+        'BANK_PENDING_APPROVAL'
+      )
+    );
+  }
+  next();
 }
 
 async function fetchFullBankCase(bankId: string, idOrRef: string) {
@@ -96,17 +222,25 @@ async function fetchFullBankCase(bankId: string, idOrRef: string) {
   });
 }
 
-bankRouter.use(authenticate, requireRole(UserRole.BANK_AGENT), requireActiveBank);
+bankRouter.use(authenticate, requireRole(UserRole.BANK_AGENT), requireBankAccount);
 
-// GET /api/v1/bank/me - Profil organisation complet de la banque connectée + agents + statistiques réelles
+// GET /api/v1/bank/me - Profil organisation complet de l'institution connectée + équipe (Professionnels & Assistants) + statistiques réelles
 bankRouter.get('/me', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const bankId = req.user!.bankId!;
-    const [bank, agents, apps, recoveryCount] = await Promise.all([
+    const [bank, rawAgents, apps, recoveryCount] = await Promise.all([
       prisma.bankInstitution.findUnique({ where: { id: bankId } }),
       prisma.user.findMany({
         where: { bankId, role: UserRole.BANK_AGENT },
-        select: { id: true, email: true, fullName: true, role: true, createdAt: true },
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          role: true,
+          authorityName: true,
+          authorityBadge: true,
+          createdAt: true
+        },
         orderBy: { createdAt: 'asc' }
       }),
       prisma.candidateApplication.findMany({
@@ -116,27 +250,46 @@ bankRouter.get('/me', async (req: Request, res: Response, next: NextFunction) =>
       prisma.recoveryCase.count({ where: { bankId } })
     ]);
 
-    if (!bank) throw new NotFoundError('Banque introuvable.');
+    if (!bank) throw new NotFoundError('Institution financière introuvable.');
 
-    const pendingCount = apps.filter(a =>
-      ['SUBMITTED', 'DOCUMENTS_VALIDATED', 'MANDATE_SIGNED', 'PAYMENT_CONFIRMED', 'WAITING_BANK'].includes(a.status)
-    ).length;
-    const verifiedCount = apps.filter(a =>
-      ['BANK_VERIFIED', 'GFASC_REVIEW', 'COMPLETED'].includes(a.status)
-    ).length;
-    const rejectedCount = apps.filter(a => a.status === 'REJECTED').length;
-    const totalCadVerified = apps.reduce((acc, a) => acc + (a.cadBalance ? Number(a.cadBalance) : 0), 0);
+    const agents = rawAgents.map(ag => serializeBankAgent(ag, bank));
+    const currentMember = (req as any).bankStaff;
+    const teamCounts = {
+      total: agents.length,
+      managers: agents.filter(a => a.profileType === 'MANAGER').length,
+      professionals: agents.filter(a => a.profileType === 'PROFESSIONAL').length,
+      assistants: agents.filter(a => a.profileType === 'ASSISTANT').length
+    };
+
+    const isPending = bank.status !== BankStatus.ACTIVE;
+    const pendingCount = isPending
+      ? 0
+      : apps.filter(a =>
+          ['SUBMITTED', 'DOCUMENTS_VALIDATED', 'MANDATE_SIGNED', 'PAYMENT_CONFIRMED', 'WAITING_BANK'].includes(a.status)
+        ).length;
+    const verifiedCount = isPending
+      ? 0
+      : apps.filter(a =>
+          ['BANK_VERIFIED', 'GFASC_REVIEW', 'COMPLETED'].includes(a.status)
+        ).length;
+    const rejectedCount = isPending ? 0 : apps.filter(a => a.status === 'REJECTED').length;
+    const totalCadVerified = isPending
+      ? 0
+      : apps.reduce((acc, a) => acc + (a.cadBalance ? Number(a.cadBalance) : 0), 0);
 
     sendSuccess(res, {
       bank,
+      isPendingApproval: isPending,
+      currentMember,
       agents,
+      teamCounts,
       stats: {
-        totalCases: apps.length,
+        totalCases: isPending ? 0 : apps.length,
         pendingCases: pendingCount,
         verifiedCases: verifiedCount,
         rejectedCases: rejectedCount,
         totalCadVerified,
-        recoveryCases: recoveryCount
+        recoveryCases: isPending ? 0 : recoveryCount
       }
     });
   } catch (err) {
@@ -147,6 +300,12 @@ bankRouter.get('/me', async (req: Request, res: Response, next: NextFunction) =>
 // PATCH /api/v1/bank/me - Mettre à jour les informations de l'organisation bancaire
 bankRouter.patch('/me', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const currentStaff = (req as any).bankStaff;
+    if (!currentStaff?.permissions?.canEditOrganization) {
+      throw new ForbiddenError(
+        'Les profils Assistant(e) ne peuvent pas modifier les paramètres légaux de l’institution.'
+      );
+    }
     const bankId = req.user!.bankId!;
     const {
       hqAddress,
@@ -231,16 +390,25 @@ bankRouter.post('/security/change-password', async (req: Request, res: Response,
   }
 });
 
-// POST /api/v1/bank/agents - Ajouter un officier de conformité / agent rattaché à la banque connectée
+// POST /api/v1/bank/agents - Ajouter un Professionnel ou un(e) Assistant(e) rattaché à l'institution connectée
 bankRouter.post('/agents', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const bank = (req as any).bank;
-    const { fullName, email, password } = req.body;
+    const currentStaff = (req as any).bankStaff;
+    if (!currentStaff?.permissions?.canManageTeam) {
+      throw new ForbiddenError(
+        'Seuls le Responsable Principal et les Professionnels peuvent créer de nouveaux profils d’équipe.'
+      );
+    }
+
+    const { fullName, email, password, profileType, jobTitle } = req.body;
 
     if (!fullName || !email || !password || String(password).length < 8) {
       throw new BadRequestError('Nom complet, courriel professionnel et mot de passe (min. 8 car.) requis.');
     }
 
+    const resolvedProfile = normalizeBankProfileType(profileType);
+    const cleanJobTitle = typeof jobTitle === 'string' && jobTitle.trim() ? jobTitle.trim().slice(0, 120) : null;
     const cleanEmail = String(email).toLowerCase().trim();
     const existing = await prisma.user.findUnique({ where: { email: cleanEmail } });
     if (existing) {
@@ -248,16 +416,28 @@ bankRouter.post('/agents', async (req: Request, res: Response, next: NextFunctio
     }
 
     const hashedPassword = await hashPassword(String(password));
-    const agent = await prisma.user.create({
+    const rawAgent = await prisma.user.create({
       data: {
         email: cleanEmail,
         password: hashedPassword,
         fullName: String(fullName).trim(),
         role: UserRole.BANK_AGENT,
-        bankId: bank.id
+        bankId: bank.id,
+        authorityName: `BANK_PROFILE:${resolvedProfile}`,
+        authorityBadge: cleanJobTitle
       },
-      select: { id: true, email: true, fullName: true, role: true, createdAt: true }
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        role: true,
+        authorityName: true,
+        authorityBadge: true,
+        createdAt: true
+      }
     });
+
+    const agent = serializeBankAgent(rawAgent, bank);
 
     await prisma.auditLog.create({
       data: {
@@ -266,7 +446,13 @@ bankRouter.post('/agents', async (req: Request, res: Response, next: NextFunctio
         entity: 'User',
         entityId: agent.id,
         ipAddress: req.ip || '127.0.0.1',
-        metadata: { bankId: bank.id, bankName: bank.name, agentEmail: cleanEmail }
+        metadata: {
+          bankId: bank.id,
+          bankName: bank.name,
+          agentEmail: cleanEmail,
+          profileType: agent.profileType,
+          jobTitle: agent.jobTitle
+        }
       }
     });
 
@@ -274,41 +460,145 @@ bankRouter.post('/agents', async (req: Request, res: Response, next: NextFunctio
       bankName: bank.name,
       email: cleanEmail,
       fullName: agent.fullName,
-      invitedBy: req.user!.email
+      invitedBy: req.user!.email,
+      profileType: resolvedProfile,
+      ...(cleanJobTitle ? { jobTitle: cleanJobTitle } : {})
     });
 
     sendCreated(
       res,
       { agent, emailSent: mailRes.sent },
-      `Officier de conformité ${agent.fullName} ajouté à ${bank.name}.`
+      `Profil ${agent.profileLabel} (${agent.fullName}) ajouté à ${bank.name}.`
     );
   } catch (err) {
     next(err);
   }
 });
 
-// DELETE /api/v1/bank/agents/:agentId - Révoquer un officier de conformité de la banque connectée
+// PATCH /api/v1/bank/agents/:agentId - Mettre à jour le profil (Professionnel <-> Assistant) ou le poste d'un membre
+bankRouter.patch('/agents/:agentId', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const bank = (req as any).bank;
+    const currentStaff = (req as any).bankStaff;
+    if (!currentStaff?.permissions?.canManageTeam) {
+      throw new ForbiddenError(
+        'Seuls le Responsable Principal et les Professionnels peuvent modifier les profils de l’équipe.'
+      );
+    }
+
+    const bankId = req.user!.bankId!;
+    const { agentId } = req.params;
+    const { profileType, jobTitle } = req.body || {};
+
+    const target = await prisma.user.findFirst({
+      where: { id: agentId, bankId, role: UserRole.BANK_AGENT }
+    });
+    if (!target) {
+      throw new NotFoundError('Membre d’équipe introuvable dans votre institution.');
+    }
+
+    const targetMeta = extractBankStaffMeta(target, bank);
+    const nextProfile = profileType ? normalizeBankProfileType(profileType) : null;
+
+    if (nextProfile === 'ASSISTANT') {
+      if (target.id === req.user!.userId) {
+        throw new BadRequestError('Vous ne pouvez pas rétrograder votre propre session en Assistant(e).');
+      }
+      if (targetMeta.profileType === 'MANAGER') {
+        throw new BadRequestError('Le compte Responsable Principal de l’institution ne peut pas être converti en Assistant(e).');
+      }
+    }
+
+    const updatedRaw = await prisma.user.update({
+      where: { id: target.id },
+      data: {
+        ...(nextProfile ? { authorityName: `BANK_PROFILE:${nextProfile}` } : {}),
+        ...(jobTitle !== undefined
+          ? { authorityBadge: typeof jobTitle === 'string' && jobTitle.trim() ? jobTitle.trim().slice(0, 120) : null }
+          : {})
+      },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        role: true,
+        authorityName: true,
+        authorityBadge: true,
+        createdAt: true
+      }
+    });
+
+    const agent = serializeBankAgent(updatedRaw, bank);
+
+    await prisma.auditLog.create({
+      data: {
+        actorEmail: req.user!.email,
+        action: 'BANK_AGENT_UPDATED',
+        entity: 'User',
+        entityId: agent.id,
+        ipAddress: req.ip || '127.0.0.1',
+        metadata: {
+          bankId,
+          targetEmail: agent.email,
+          profileType: agent.profileType,
+          jobTitle: agent.jobTitle
+        }
+      }
+    });
+
+    sendSuccess(res, { agent }, `Profil de ${agent.fullName} mis à jour (${agent.profileLabel}).`);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/v1/bank/agents/:agentId - Révoquer un membre de l'équipe de l'institution connectée
 bankRouter.delete('/agents/:agentId', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const bank = (req as any).bank;
+    const currentStaff = (req as any).bankStaff;
+    if (!currentStaff?.permissions?.canManageTeam) {
+      throw new ForbiddenError(
+        'Seuls le Responsable Principal et les Professionnels peuvent révoquer un compte d’équipe.'
+      );
+    }
+
     const bankId = req.user!.bankId!;
     const { agentId } = req.params;
 
     if (agentId === req.user!.userId) {
-      throw new BadRequestError('Vous ne pouvez pas supprimer votre propre compte officier en cours d’utilisation.');
+      throw new BadRequestError('Vous ne pouvez pas supprimer votre propre compte en cours d’utilisation.');
     }
 
     const target = await prisma.user.findFirst({
       where: { id: agentId, bankId, role: UserRole.BANK_AGENT }
     });
     if (!target) {
-      throw new NotFoundError('Officier bancaire introuvable dans votre établissement.');
+      throw new NotFoundError('Membre d’équipe introuvable dans votre institution.');
     }
 
-    const totalAgents = await prisma.user.count({
-      where: { bankId, role: UserRole.BANK_AGENT }
+    const allAgents = await prisma.user.findMany({
+      where: { bankId, role: UserRole.BANK_AGENT },
+      select: { id: true, email: true, authorityName: true, authorityBadge: true }
     });
-    if (totalAgents <= 1) {
-      throw new BadRequestError('Impossible de supprimer le dernier officier actif de l’institution bancaire.');
+    if (allAgents.length <= 1) {
+      throw new BadRequestError('Impossible de supprimer le dernier compte actif de l’institution financière.');
+    }
+
+    const targetMeta = extractBankStaffMeta(target, bank);
+    const remainingManagersOrPros = allAgents.filter(a => {
+      if (a.id === target.id) return false;
+      const m = extractBankStaffMeta(a, bank);
+      return m.profileType === 'MANAGER' || m.profileType === 'PROFESSIONAL';
+    }).length;
+
+    if (
+      (targetMeta.profileType === 'MANAGER' || targetMeta.profileType === 'PROFESSIONAL') &&
+      remainingManagersOrPros === 0
+    ) {
+      throw new BadRequestError(
+        'Au moins un Responsable Principal ou Professionnel doit rester actif au sein de l’institution.'
+      );
     }
 
     await prisma.user.delete({ where: { id: target.id } });
@@ -320,7 +610,7 @@ bankRouter.delete('/agents/:agentId', async (req: Request, res: Response, next: 
         entity: 'User',
         entityId: target.id,
         ipAddress: req.ip || '127.0.0.1',
-        metadata: { bankId, removedEmail: target.email }
+        metadata: { bankId, removedEmail: target.email, profileType: targetMeta.profileType }
       }
     });
 
@@ -331,7 +621,7 @@ bankRouter.delete('/agents/:agentId', async (req: Request, res: Response, next: 
 });
 
 // GET /api/v1/bank/analytics - Analytiques et métriques 100% PostgreSQL cloisonnées par bankId
-bankRouter.get('/analytics', async (req: Request, res: Response, next: NextFunction) => {
+bankRouter.get('/analytics', requireActiveBank, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const bankId = req.user!.bankId!;
     const apps = await prisma.candidateApplication.findMany({
@@ -468,7 +758,13 @@ bankRouter.get('/convention', async (req: Request, res: Response, next: NextFunc
           signatoryTitle: meta.signatoryTitle || bank.representativeTitle || 'Représentant Habilité',
           city: meta.city || '',
           signedByEmail: latestSign.actorEmail,
-          sealHash: meta.sealHash || undefined
+          sealHash: meta.sealHash || undefined,
+          ...(meta.signatureMode === 'DRAWN' || meta.signatureMode === 'TYPED'
+            ? { signatureMode: meta.signatureMode }
+            : {}),
+          ...(typeof meta.signatureImage === 'string' && meta.signatureImage.startsWith('data:image/png;base64,')
+            ? { signatureImage: meta.signatureImage }
+            : {})
         }
       : { signed: false };
 
@@ -482,16 +778,29 @@ bankRouter.get('/convention', async (req: Request, res: Response, next: NextFunc
 // POST /api/v1/bank/convention/accept - Signature électronique et scellement SHA-256 de la Convention GFASC
 bankRouter.post('/convention/accept', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const currentStaff = (req as any).bankStaff;
+    if (!currentStaff?.permissions?.canSignConvention) {
+      throw new ForbiddenError(
+        'La signature officielle de la Convention GFASC est réservée au Responsable Principal ou à un Professionnel habilité.'
+      );
+    }
     const bank = (req as any).bank;
     const actor = req.user!;
-    const { signatoryName, signatoryTitle, city } = req.body || {};
+    const { signatoryName, signatoryTitle, city, signatureMode, signatureImage } = req.body || {};
 
     const cleanName = String(signatoryName || bank.representativeName || actor.email).trim();
     const cleanTitle = String(signatoryTitle || bank.representativeTitle || 'Directeur Conformité').trim();
     const cleanCity = String(city || '').trim();
+    const cleanSigMode: 'TYPED' | 'DRAWN' = signatureMode === 'DRAWN' ? 'DRAWN' : 'TYPED';
+    const cleanSigImage =
+      typeof signatureImage === 'string' &&
+      /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signatureImage) &&
+      signatureImage.length <= 220_000
+        ? signatureImage
+        : undefined;
 
     if (cleanName.length < 2) {
-      throw new BadRequestError('Le nom complet du signataire habilité de la banque est obligatoire.');
+      throw new BadRequestError('Le nom complet du signataire habilité est obligatoire.');
     }
 
     const baseDoc = buildBankConventionDocument(bank, null);
@@ -501,7 +810,7 @@ bankRouter.post('/convention/accept', async (req: Request, res: Response, next: 
       crypto
         .createHash('sha256')
         .update(
-          `${baseDoc.conventionRef}|${baseDoc.contractHash}|${bank.id}|${cleanName}|${cleanTitle}|${actor.email}|${signedAt}`
+          `${baseDoc.conventionRef}|${baseDoc.contractHash}|${bank.id}|${cleanName}|${cleanTitle}|${actor.email}|${signedAt}|${cleanSigMode}`
         )
         .digest('hex')
         .slice(0, 20)
@@ -514,7 +823,9 @@ bankRouter.post('/convention/accept', async (req: Request, res: Response, next: 
       signatoryTitle: cleanTitle,
       city: cleanCity,
       signedByEmail: actor.email,
-      sealHash
+      sealHash,
+      signatureMode: cleanSigMode,
+      ...(cleanSigImage ? { signatureImage: cleanSigImage } : {})
     };
 
     await prisma.auditLog.create({
@@ -532,7 +843,9 @@ bankRouter.post('/convention/accept', async (req: Request, res: Response, next: 
           signatoryTitle: cleanTitle,
           city: cleanCity,
           signedAt,
-          sealHash
+          sealHash,
+          signatureMode: cleanSigMode,
+          ...(cleanSigImage ? { signatureImage: cleanSigImage } : {})
         }
       }
     });
@@ -553,7 +866,7 @@ bankRouter.post('/convention/accept', async (req: Request, res: Response, next: 
 });
 
 // GET /api/v1/bank/documents - Poste central d'authentification des documents candidats issus de la banque
-bankRouter.get('/documents', async (req: Request, res: Response, next: NextFunction) => {
+bankRouter.get('/documents', requireActiveBank, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const bankId = req.user!.bankId!;
     const { status, search } = req.query as Record<string, string>;
@@ -670,6 +983,9 @@ bankRouter.get('/documents', async (req: Request, res: Response, next: NextFunct
     next(err);
   }
 });
+
+// Toutes les routes opérationnelles /cases/* exigent une institution ACTIVE (approuvée par GFASC)
+bankRouter.use('/cases', requireActiveBank);
 
 // GET /api/v1/bank/cases - Liste des dossiers candidats assignés exclusivement à la banque connectée
 bankRouter.get('/cases', async (req: Request, res: Response, next: NextFunction) => {
@@ -1102,6 +1418,12 @@ bankRouter.get(
 // POST /api/v1/bank/cases/:id/validate - Validation financière et émission Lettre BCL par la banque
 bankRouter.post('/cases/:id/validate', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const currentStaff = (req as any).bankStaff;
+    if (!currentStaff?.permissions?.canIssueBcl) {
+      throw new ForbiddenError(
+        'Les profils Assistant(e) peuvent pré-contrôler et authentifier les documents, mais la validation finale et la signature BCL sont réservées aux Professionnels et au Responsable Principal.'
+      );
+    }
     const bank = (req as any).bank;
     const actor = req.user!;
     const { id } = req.params;
@@ -1286,6 +1608,12 @@ bankRouter.post('/cases/:id/validate', async (req: Request, res: Response, next:
 // POST /api/v1/bank/cases/:id/reject - Rejet / Signalement motivé d'un dossier par la banque
 bankRouter.post('/cases/:id/reject', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const currentStaff = (req as any).bankStaff;
+    if (!currentStaff?.permissions?.canIssueBcl) {
+      throw new ForbiddenError(
+        'Les profils Assistant(e) peuvent signaler des pièces et demander des clarifications, mais le rejet définitif d’un dossier est réservé aux Professionnels et au Responsable Principal.'
+      );
+    }
     const bank = (req as any).bank;
     const actor = req.user!;
     const { id } = req.params;

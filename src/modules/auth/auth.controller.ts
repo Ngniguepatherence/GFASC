@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { authService } from './auth.service.js';
+import { mailService } from '../mail/mail.service.js';
 import { sendCreated, sendSuccess } from '../../common/utils/response.js';
 
 export class AuthController {
@@ -136,6 +137,36 @@ export class AuthController {
       const userAgent = req.get('user-agent') || 'unknown';
       const result = await authService.loginAdmin(req.body, { ip, userAgent });
       sendSuccess(res, result, 'Accès Console Souveraine authentifié.');
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async sendBankOnboardingChecklist(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const { email, institutionName, locale } = req.body as {
+        email: string;
+        institutionName?: string;
+        locale?: 'fr' | 'en';
+      };
+      const mailRes = await mailService.sendBankOnboardingChecklistEmail({
+        email: email.trim().toLowerCase(),
+        ...(institutionName?.trim() ? { institutionName: institutionName.trim() } : {}),
+        locale: locale === 'en' ? 'en' : 'fr'
+      });
+
+      sendSuccess(res, {
+        emailSent: mailRes.sent,
+        smtpConfigured: !mailRes.notConfigured,
+        ...(mailRes.error ? { mailError: mailRes.error } : {}),
+        message: mailRes.sent
+          ? locale === 'en'
+            ? 'Onboarding checklist sent by email.'
+            : 'La liste des documents à préparer a été envoyée par e-mail.'
+          : locale === 'en'
+            ? 'Checklist could not be emailed right now (SMTP unavailable).'
+            : 'Impossible d’envoyer l’e-mail pour le moment (serveur SMTP indisponible).'
+      });
     } catch (err) {
       next(err);
     }

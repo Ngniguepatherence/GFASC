@@ -496,13 +496,17 @@ export function projectApplicationForAuthority(
       applicantDob: dobIso || '—',
       applicantPassport: rawPassport || '—',
       intendedUse:
-        app.applicationType === 'WORK'
-          ? 'Permis de travail (Work Permit)'
-          : app.applicationType === 'PERMANENT_RESIDENCE'
-            ? 'Immigration Permanente (Permanent Residence)'
-            : app.applicationType === 'VISITOR'
-              ? 'Visa Visiteur (Visitor Visa)'
-              : "Permis d'études (Study Permit)",
+        /entr[eé]e\s*express|express\s*entry/i.test(String(app.applicationType || ''))
+          ? 'Entrée express (Express Entry)'
+          : app.applicationType === 'WORK' || /travail|work/i.test(String(app.applicationType || ''))
+            ? 'Permis de travail (Work Permit)'
+            : app.applicationType === 'PERMANENT_RESIDENCE' || /permanente|permanent/i.test(String(app.applicationType || ''))
+              ? 'Immigration Permanente (Permanent Residence)'
+              : app.applicationType === 'VISITOR' || /visiteur|visitor/i.test(String(app.applicationType || ''))
+                ? 'Visa Visiteur (Visitor Visa)'
+                : app.applicationType && app.applicationType !== 'STUDY' && !/études|study/i.test(String(app.applicationType))
+                  ? String(app.applicationType)
+                  : "Permis d'études (Study Permit)",
       accountHolder: sponsorFullName,
       relationship: sponsorRelation,
       financialInstitution: app.bank?.name || app.bankName || '—',

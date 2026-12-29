@@ -685,7 +685,13 @@ adminRouter.get('/banks/:id/convention', async (req: Request, res: Response, nex
         signatoryTitle: meta.signatoryTitle || bank.representativeTitle || 'Représentant Habilité',
         city: meta.city || '',
         signedByEmail: latestSign.actorEmail,
-        sealHash: meta.sealHash || undefined
+        sealHash: meta.sealHash || undefined,
+        ...(meta.signatureMode === 'DRAWN' || meta.signatureMode === 'TYPED'
+          ? { signatureMode: meta.signatureMode as 'TYPED' | 'DRAWN' }
+          : {}),
+        ...(typeof meta.signatureImage === 'string' && meta.signatureImage.startsWith('data:image/png;base64,')
+          ? { signatureImage: meta.signatureImage }
+          : {})
       }
       : { signed: false };
 

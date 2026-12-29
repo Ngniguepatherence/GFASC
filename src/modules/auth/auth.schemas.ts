@@ -107,6 +107,12 @@ export const resendOtpChallengeSchema = z.object({
   challengeId: z.string().min(6, 'Identifiant de vérification invalide')
 });
 
+export const bankOnboardingChecklistSchema = z.object({
+  email: z.string().email('Format de courriel invalide'),
+  institutionName: z.string().max(160).optional(),
+  locale: z.enum(['fr', 'en']).optional().default('fr')
+});
+
 export type RegisterCandidateInput = z.infer<typeof registerCandidateSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type AdminLoginInput = z.infer<typeof adminLoginSchema>;
@@ -117,3 +123,4 @@ export type RegisterBankInput = z.infer<typeof registerBankSchema>;
 export type RegisterAuthorityInput = z.infer<typeof registerAuthoritySchema>;
 export type VerifyOtpChallengeInput = z.infer<typeof verifyOtpChallengeSchema>;
 export type ResendOtpChallengeInput = z.infer<typeof resendOtpChallengeSchema>;
+export type BankOnboardingChecklistInput = z.infer<typeof bankOnboardingChecklistSchema>;

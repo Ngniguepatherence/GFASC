@@ -14,7 +14,8 @@ import {
   registerAuthoritySchema,
   authorityLoginSchema,
   verifyOtpChallengeSchema,
-  resendOtpChallengeSchema
+  resendOtpChallengeSchema,
+  bankOnboardingChecklistSchema
 } from './auth.schemas.js';
 
 const bankLicenseUpload = multer({
@@ -71,6 +72,11 @@ authRouter.post(
   authController.registerBank
 );
 authRouter.post('/bank/login', validateBody(loginSchema), authController.loginGeneral);
+authRouter.post(
+  '/bank/onboarding-checklist',
+  validateBody(bankOnboardingChecklistSchema),
+  authController.sendBankOnboardingChecklist
+);
 
 // Routes autorités consulaires et services gouvernementaux (3FA Souverain)
 authRouter.post('/authority/register', validateBody(registerAuthoritySchema), authController.registerAuthority);

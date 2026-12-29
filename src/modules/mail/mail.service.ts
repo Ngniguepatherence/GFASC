@@ -574,31 +574,39 @@ export class MailService {
   }
 
   /**
-   * 4. Création d'un nouvel agent / officier de conformité dans une organisation bancaire
+   * 4. Création d'un nouveau profil Professionnel ou Assistant dans une institution financière
    */
   async sendBankAgentInvited(opts: {
     bankName: string;
     email: string;
     fullName: string;
     invitedBy: string;
+    profileType?: 'PROFESSIONAL' | 'ASSISTANT';
+    jobTitle?: string;
   }) {
     const loginUrl = `${config.frontendUrl}/bank/login`;
+    const isAssistant = opts.profileType === 'ASSISTANT';
+    const profileLabel = isAssistant ? 'Assistant(e) Opérationnel(le)' : 'Professionnel / Officier de Conformité';
+    const scopeDescription = isAssistant
+      ? 'Vous pouvez consulter les dossiers de votre institution, pré-contrôler et authentifier les pièces justificatives des candidats, demander des clarifications et suivre le recouvrement.'
+      : 'Vous disposez d’un accès complet : audit des dossiers, authentification documentaire, émission et signature des lettres de confirmation bancaire (BCL), recouvrement et gestion de l’équipe.';
+
     const html = wrapInstitutionalHtml(
-      'Activation d’un compte Officier de Conformité Bancaire',
-      'ORGANISATION BANCAIRE',
+      `Activation de votre profil ${profileLabel}`,
+      'INSTITUTION FINANCIÈRE PARTENAIRE',
       `
         <p>Bonjour <strong>${escapeHtml(opts.fullName)}</strong>,</p>
-        <p>Votre compte d'officier de conformité vient d'être créé au sein de l'organisation <strong>${escapeHtml(opts.bankName)}</strong> par ${escapeHtml(opts.invitedBy)}.</p>
-        <p>Vous êtes désormais habilité à consulter les mandats signés, examiner les relevés bancaires 6 mois et émettre les lettres de confirmation bancaire (BCL) sur le Portail Banque GFASC Inc.</p>
-        <p><a href="${escapeHtml(loginUrl)}" style="display:inline-block; background:#0284c7; color:#ffffff; padding:11px 20px; border-radius:8px; text-decoration:none; font-weight:700;">Accéder au Portail Banque</a></p>
+        <p>Votre compte <strong>${escapeHtml(profileLabel)}</strong>${opts.jobTitle ? ` (${escapeHtml(opts.jobTitle)})` : ''} vient d’être créé au sein de l’institution <strong>${escapeHtml(opts.bankName)}</strong> par ${escapeHtml(opts.invitedBy)}.</p>
+        <p>${escapeHtml(scopeDescription)}</p>
+        <p><a href="${escapeHtml(loginUrl)}" style="display:inline-block; background:#0284c7; color:#ffffff; padding:11px 20px; border-radius:8px; text-decoration:none; font-weight:700;">Accéder au Portail Institution Financière</a></p>
       `
     );
 
     return this.sendMail({
       to: opts.email,
-      subject: `[GFASC Inc.] Accès Portail Banque activé — ${opts.bankName}`,
+      subject: `[GFASC Inc.] Profil ${profileLabel} activé — ${opts.bankName}`,
       html,
-      text: `Bonjour ${opts.fullName}, votre compte agent bancaire pour ${opts.bankName} est actif sur ${loginUrl}.`,
+      text: `Bonjour ${opts.fullName}, votre profil ${profileLabel} pour ${opts.bankName} est actif sur ${loginUrl}. ${scopeDescription}`,
       template: 'BANK_AGENT_CREATED',
       entityType: 'User',
       entityId: opts.email
@@ -1056,6 +1064,93 @@ export class MailService {
       template: 'AUTHORITY_ACCREDITATION',
       entityType: 'AuthorityProfile',
       entityId: opts.accreditationRef
+    });
+  }
+
+  /**
+   * 13. Kit de préparation / Checklist d'inscription Institution Financière (KYB)
+   */
+  async sendBankOnboardingChecklistEmail(opts: {
+    email: string;
+    institutionName?: string;
+    locale?: 'fr' | 'en';
+  }) {
+    const isEn = opts.locale === 'en';
+    const registerUrl = `${config.frontendUrl}/bank/register`;
+    const instLabel = opts.institutionName?.trim();
+
+    const title = isEn
+      ? 'Financial Institution Onboarding Checklist'
+      : 'Liste des documents à préparer — Adhésion Institution Financière';
+
+    const subtitle = isEn
+      ? 'FINANCIAL INSTITUTION PARTNER NETWORK (KYB)'
+      : 'RÉSEAU PARTENAIRE · INSTITUTIONS FINANCIÈRES (KYB)';
+
+    const html = wrapInstitutionalHtml(
+      title,
+      subtitle,
+      isEn
+        ? `
+          <p>Hello${instLabel ? ` <strong>${escapeHtml(instLabel)}</strong>` : ''},</p>
+          <p>Here is the complete checklist of items to gather so you can complete your financial institution registration on <strong>GFASC Inc.</strong> in about <strong>5 minutes</strong> (100% free membership — 0 CAD):</p>
+          <ol style="padding-left:20px;line-height:1.75;color:#1e293b;">
+            <li><strong>Legal &amp; Institutional Identification</strong>: Official legal name, head office address, official website, <strong>SWIFT / BIC code</strong> (8 or 11 characters), and regulatory authority (OSFI, COBAC, BCEAO, BAM, ACPR, etc.).</li>
+            <li><strong>Official Banking License / Accreditation (PDF or Image)</strong>: A clear copy of your license issued by your central bank or supervisory authority (PDF, JPG, PNG or WEBP, max 15 MB).</li>
+            <li><strong>Authorized Compliance Representative</strong>: Full name, official title, internal employee ID, and an <strong>official corporate domain email address</strong> (personal domains such as Gmail/Yahoo/Outlook are not accepted) with immediate inbox access for the 6-digit verification code.</li>
+            <li><strong>GFASC Collaboration Agreement</strong>: Electronic review and signature at the final step (no membership fee for your institution).</li>
+          </ol>
+          <p style="margin-top:20px;">
+            <a href="${escapeHtml(registerUrl)}" style="display:inline-block;background:#081529;color:#facc15;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:700;">Start or Resume Registration →</a>
+          </p>
+          <p style="font-size:12px;color:#64748b;margin-top:16px;">You can forward this email to your legal or compliance team to gather the required documents beforehand.</p>
+        `
+        : `
+          <p>Bonjour${instLabel ? ` <strong>${escapeHtml(instLabel)}</strong>` : ''},</p>
+          <p>Voici la liste complète des éléments à préparer afin de finaliser l’inscription de votre institution financière sur le réseau <strong>GFASC Inc.</strong> en environ <strong>5 minutes</strong> (adhésion entièrement gratuite — 0 $ CAD) :</p>
+          <ol style="padding-left:20px;line-height:1.75;color:#1e293b;">
+            <li><strong>Identification légale &amp; bancaire</strong> : Dénomination sociale officielle, adresse du siège social, site web officiel, code <strong>SWIFT / BIC</strong> (8 ou 11 caractères) et autorité de régulation (COBAC, BCEAO, BAM, OSFI, ACPR…).</li>
+            <li><strong>Copie de l’agrément / licence officielle (PDF ou image)</strong> : Document lisible délivré par votre banque centrale ou régulateur (PDF, JPG, PNG ou WEBP, max 15 Mo).</li>
+            <li><strong>Représentant conformité habilité</strong> : Nom complet, fonction officielle, matricule interne et <strong>adresse e-mail professionnelle du domaine de l’institution</strong> (les adresses personnelles Gmail/Yahoo/Outlook ne sont pas acceptées) avec accès à la boîte de réception pour le code de confirmation à 6 chiffres.</li>
+            <li><strong>Convention de collaboration GFASC</strong> : Relecture et signature électronique à la dernière étape (aucun frais d’adhésion pour votre établissement).</li>
+          </ol>
+          <p style="margin-top:20px;">
+            <a href="${escapeHtml(registerUrl)}" style="display:inline-block;background:#081529;color:#facc15;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:700;">Commencer ou reprendre l’inscription →</a>
+          </p>
+          <p style="font-size:12px;color:#64748b;margin-top:16px;">Vous pouvez transférer cet e-mail à votre service juridique ou conformité pour rassembler ces pièces avant de démarrer.</p>
+        `
+    );
+
+    const text = isEn
+      ? [
+          `Hello${instLabel ? ` ${instLabel}` : ''},`,
+          'Checklist to prepare for GFASC Inc. Financial Institution Registration (0 CAD):',
+          '1. Legal identification, head office address, SWIFT/BIC code, regulatory authority.',
+          '2. Official banking license / accreditation document (PDF/JPG/PNG, max 15 MB).',
+          '3. Authorized compliance officer details + official institutional domain email (for 6-digit OTP).',
+          '4. Electronic review & signature of the GFASC Collaboration Agreement.',
+          `Registration link: ${registerUrl}`
+        ].join('\n\n')
+      : [
+          `Bonjour${instLabel ? ` ${instLabel}` : ''},`,
+          'Liste des pièces à préparer pour l’inscription Institution Financière sur GFASC Inc. (0 $ CAD) :',
+          '1. Identification légale, siège social, code SWIFT / BIC et autorité de régulation.',
+          '2. Copie officielle de l’agrément / licence bancaire (PDF, JPG ou PNG, max 15 Mo).',
+          '3. Coordonnées du responsable conformité + adresse e-mail professionnelle du domaine officiel (pour le code OTP à 6 chiffres).',
+          '4. Relecture et signature électronique de la Convention de collaboration GFASC.',
+          `Lien d’inscription : ${registerUrl}`
+        ].join('\n\n');
+
+    return this.sendMail({
+      to: opts.email,
+      subject: isEn
+        ? `[GFASC Inc.] Onboarding Checklist — Financial Institution Registration`
+        : `[GFASC Inc.] Liste des documents à préparer — Inscription Institution Financière`,
+      html,
+      text,
+      template: 'BANK_ONBOARDING_CHECKLIST',
+      entityType: 'BankOnboarding',
+      entityId: opts.email
     });
   }
 }
